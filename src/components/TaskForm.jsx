@@ -140,7 +140,7 @@ export default function TaskForm({ task, milestone, onClose }) {
             })}
           </select>
         </Field>
-        <Field label="Required skills (comma separated)" className="full"><input value={f.skills} onChange={set('skills')} /></Field>
+        <Field label="Projects" className="full"><input value={f.skills} onChange={set('skills')} /></Field>
         <Field label="Notes" className="full"><textarea value={f.notes} onChange={set('notes')} /></Field>
       </div>
 

@@ -48,7 +48,7 @@ function PersonForm({ person, onClose }) {
             <>
               <Field label="Home plant"><select value={plantId} onChange={(e) => setPlantId(e.target.value)}>{PLANTS.map((p) => <option key={p}>{p}</option>)}</select></Field>
               <Field label="Weekly capacity override (h)" hint={`Empty = default (${model.settings.dailyHours * model.settings.workingDays.length} h)`}><input type="number" min="0" max="80" step="0.5" value={cap} onChange={(e) => setCap(e.target.value)} /></Field>
-              <Field label="Skills (comma separated)" className="full"><input value={skills} onChange={(e) => setSkills(e.target.value)} /></Field>
+              <Field label="Projects" className="full"><input value={skills} onChange={(e) => setSkills(e.target.value)} /></Field>
             </>
           )}
           <label className="row full"><input type="checkbox" checked={confirmed} onChange={(e) => setConfirmed(e.target.checked)} /> Position confirmed {tech && '(counts in capacity totals)'}</label>

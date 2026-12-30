@@ -148,7 +148,7 @@ export default function MilestoneGrid({ filters, zoom }) {
             </div>
           </div>
           <div className="pl-row pl-head-row" style={{ top: 22, minHeight: 22 }}>
-            <div className="pl-left"><div style={{ width: 490 }} className="muted small">Months</div></div>
+            <div className="pl-left"><div style={{ width: 490 }} className="muted small"></div></div>
             <div className="pl-time pl-hline">
               {plan.meta.months.map((m) => (
                 <span key={m.month} className="pl-cell-h" style={{ width: (m.endWeek - m.startWeek + 1) * cw }}>{MONTH_NAMES[m.month - 1]}-{String(plan.meta.source?.year).slice(2)}</span>

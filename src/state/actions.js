@@ -16,6 +16,7 @@ export const A = {
   planReset: () => ({ type: 'PLAN_RESET' }),
 
   taskSave: (task, crossPlant = false) => ({ type: 'TASK_SAVE', task, crossPlant }),
+  matrixTaskSave: (task, rates, workClass, crossPlant = false) => ({ type: 'MATRIX_TASK_SAVE', task, rates, workClass, crossPlant }),
   taskPatch: (id, patch) => ({ type: 'TASK_PATCH', id, patch }),
   taskDelete: (id) => ({ type: 'TASK_DELETE', id }),
   taskDuplicate: (id) => ({ type: 'TASK_DUPLICATE', id }),

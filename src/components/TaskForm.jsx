@@ -5,6 +5,7 @@ import { fmtPct, round2 } from '../utils/capacityCalculations.js';
 import { PLANTS } from '../utils/milestoneStyle.js';
 import { assignmentImpact, PRIORITIES, TASK_STATUS, taskWindow } from '../utils/scheduling.js';
 import { formatDate, weekLabel, workingDaysBetween } from '../utils/weekCalendar.js';
+import { categoryLabel, FAMILY_SIZES, familyImpactOf, totalFamilies } from '../utils/workloadMatrix.js';
 import { Banner, Field, Modal } from './ui.jsx';
 
 /**
@@ -38,11 +39,27 @@ export default function TaskForm({ task, milestone, onClose }) {
   const [cross, setCross] = useState(!!model.assignments[task?.id]?.crossPlant);
   const set = (k) => (e) => setF((x) => ({ ...x, [k]: e.target.value }));
 
-  const minutes = (Number(f.hours) || 0) * 60 + (Number(f.mins) || 0);
+  // New tasks on a milestone with a Category can be entered as hours per family size. They are added to the
+  // standard matrix for that Category and their hours follow the milestone's family counts.
+  const canMatrix = isNew && !!ms?.workClass;
+  const [matrixMode, setMatrixMode] = useState(false);
+  const [rates, setRates] = useState(['', '', '']);
+  const useMatrix = canMatrix && matrixMode;
+  const family = familyImpactOf(ms);
+  const counts = [family.smalls, family.ums, family.mega];
+  const rateNums = rates.map((r) => (r.trim() === '' ? NaN : Number(r)));
+  const familyHours = counts.map((n, i) => (Number.isFinite(rateNums[i]) ? round2(n * rateNums[i]) : 0));
+  const familyTotalHours = round2(familyHours.reduce((s, h) => s + h, 0));
+
+  const manualMinutes = (Number(f.hours) || 0) * 60 + (Number(f.mins) || 0);
+  const minutes = useMatrix ? Math.round(familyTotalHours * 60) : manualMinutes;
   const tech = f.technicianId ? model.techById[f.technicianId] : null;
   const errors = [];
   if (!f.name.trim()) errors.push('Task name is required.');
-  if (minutes <= 0) errors.push('Estimated duration must be greater than 0.');
+  if (useMatrix) {
+    if (rateNums.some((n) => !Number.isFinite(n) || n < 0)) errors.push('Hours per family must be numbers ≥ 0.');
+    else if (rateNums.every((n) => n === 0)) errors.push('Enter hours per family for at least one family size.');
+  } else if (minutes <= 0) errors.push('Estimated duration must be greater than 0.');
   if ((f.startDate && !f.endDate) || (!f.startDate && f.endDate)) errors.push('Set both start and end dates, or neither (unscheduled).');
   if (f.startDate && f.endDate && f.startDate > f.endDate) errors.push('Start date must be ≤ end date.');
   if (f.startDate && f.endDate && f.startDate <= f.endDate && !workingDaysBetween(f.startDate, f.endDate, model.settings).length) errors.push('The period contains no working day.');
@@ -86,7 +103,8 @@ export default function TaskForm({ task, milestone, onClose }) {
       needsReview: false,
       reviewReason: undefined,
     };
-    dispatch(A.taskSave(body, cross && crossNeeded));
+    if (useMatrix) dispatch(A.matrixTaskSave(body, rateNums, ms.workClass, cross && crossNeeded));
+    else dispatch(A.taskSave(body, cross && crossNeeded));
     notify(over ? 'Task saved — capacity exceeded, check the technician workload' : 'Task saved', over ? 'warn' : 'ok');
     onClose();
   };
@@ -103,6 +121,36 @@ export default function TaskForm({ task, milestone, onClose }) {
       {task?.needsReview && <Banner type="warn">Flagged for review: {task.reviewReason}. Saving this task clears the flag.</Banner>}
       {task?.orphan && <Banner type="warn">Orphan task — its milestone was deleted{task.orphanInfo ? ` (${task.orphanInfo.label}, ${task.orphanInfo.project})` : ''}. Attach it to a milestone below or keep it as is.</Banner>}
       <div className="form-grid">
+        {isNew && (
+          <div className="full">
+            {canMatrix ? (
+              <>
+                <label className="row"><input type="checkbox" checked={matrixMode} onChange={(e) => setMatrixMode(e.target.checked)} /> Calculate from family counts and add to the standard matrix ({categoryLabel(ms.workClass)})</label>
+                {matrixMode && (
+                  <div className="table-wrap mt">
+                    <table>
+                      <thead><tr><th>Family</th><th>Impacted families</th><th>Hours per family</th><th>Hours</th></tr></thead>
+                      <tbody>
+                        {FAMILY_SIZES.map((name, i) => (
+                          <tr key={name}>
+                            <td><b>{name}</b></td>
+                            <td>{counts[i]}</td>
+                            <td><input type="number" min="0" step="0.1" style={{ width: 90 }} value={rates[i]} onChange={(e) => setRates((r) => r.map((x, j) => (j === i ? e.target.value : x)))} /></td>
+                            <td>{familyHours[i]} h</td>
+                          </tr>
+                        ))}
+                        <tr><td><b>Total</b></td><td>{totalFamilies(family)}</td><td /><td><b>{familyTotalHours} h</b></td></tr>
+                      </tbody>
+                    </table>
+                    <div className="muted small">Hours per family are added to the matrix as a new task for this Category, so other milestones of the same Category get it too. Edit it later in Settings &amp; Data → Workload Standards.</div>
+                  </div>
+                )}
+              </>
+            ) : (
+              <Banner type="info">Work class is TBC — set the milestone's Category to enter hours from family counts. Manual duration is used for now.</Banner>
+            )}
+          </div>
+        )}
         <Field label="Task name" className="full"><input autoFocus value={f.name} onChange={set('name')} /></Field>
         <Field label="Description" className="full"><textarea value={f.description} onChange={set('description')} /></Field>
         {orphanMs && (
@@ -113,8 +161,10 @@ export default function TaskForm({ task, milestone, onClose }) {
             </select>
           </Field>
         )}
-        <Field label="Estimated duration">
-          <div className="row"><input type="number" min="0" style={{ width: 80 }} value={f.hours} onChange={set('hours')} /> h <input type="number" min="0" max="59" style={{ width: 70 }} value={f.mins} onChange={set('mins')} /> min <span className="muted small">= {round2(minutes / 60)} h</span></div>
+        <Field label={useMatrix ? 'Estimated duration (from families)' : 'Estimated duration'}>
+          {useMatrix
+            ? <span className="row"><b>{round2(minutes / 60)} h</b> <span className="muted small">calculated below</span></span>
+            : <div className="row"><input type="number" min="0" style={{ width: 80 }} value={f.hours} onChange={set('hours')} /> h <input type="number" min="0" max="59" style={{ width: 70 }} value={f.mins} onChange={set('mins')} /> min <span className="muted small">= {round2(minutes / 60)} h</span></div>}
         </Field>
         <Field label="Hours logged so far (actual)"><input type="number" min="0" step="0.5" value={f.actualHours} onChange={set('actualHours')} /></Field>
         <Field label="Start date"><input type="date" value={f.startDate} onChange={(e) => setF((x) => ({ ...x, startDate: e.target.value, followsMilestone: false }))} /></Field>

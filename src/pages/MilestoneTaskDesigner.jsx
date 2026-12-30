@@ -7,6 +7,7 @@ import { Banner, EditOnly, OriginBadge, PageHead } from '../components/ui.jsx';
 import { useStore } from '../state/store.jsx';
 import { round2 } from '../utils/capacityCalculations.js';
 import { milestoneColors } from '../utils/milestoneStyle.js';
+import { categoryLabel, DEFAULT_WORKLOAD_MATRIX, milestoneWorkload } from '../utils/workloadMatrix.js';
 import { formatDate, weekLabel } from '../utils/weekCalendar.js';
 import { linePlantLabel } from '../utils/workloadAggregation.js';
 
@@ -16,8 +17,67 @@ export function milestoneStatusText(m, refWeek) {
   return `Starts in ${m.startWeek - refWeek} week(s)`;
 }
 
+const fmtH = (h) => `${round2(h)} h`;
+
+/** Family-based standard-hour estimate for a milestone, with the per-task breakdown. */
+function WorkloadEstimation({ ms, line, matrix, tasks }) {
+  const wl = milestoneWorkload(ms, matrix);
+  const overridden = tasks.filter((t) => t.matrixKey && t.manualEstimate);
+  const taskByKey = Object.fromEntries(tasks.filter((t) => t.matrixKey).map((t) => [t.matrixKey, t]));
+  const sizes = wl.family;
+  return (
+    <div className="card flush mt" style={{ marginBottom: 12 }}>
+      <div className="card-head" style={{ padding: '8px 12px 0' }}>
+        <strong>Milestone Workload Estimation</strong>
+        <span className="muted small">Standard matrix · {categoryLabel(ms.workClass)}</span>
+      </div>
+      {wl.tbc ? (
+        <div style={{ padding: '8px 12px 12px' }}><Banner type="warn">Work class is TBC — no workload is estimated for this milestone.</Banner></div>
+      ) : (
+        <div style={{ padding: '8px 12px 12px' }}>
+          <div className="grid kpis" style={{ marginBottom: 10 }}>
+            <div className="kpi"><div className="label">Milestone</div><div className="value" style={{ fontSize: 13 }}>{ms.label}</div><div className="sub">{line.project}</div></div>
+            <div className="kpi"><div className="label">Plant</div><div className="value" style={{ fontSize: 13 }}>{linePlantLabel(line)}</div><div className="sub">{line.bu}</div></div>
+            <div className="kpi"><div className="label">Work class</div><div className="value" style={{ fontSize: 13 }}>{categoryLabel(ms.workClass)}</div></div>
+            <div className="kpi"><div className="label">Families S / U / M</div><div className="value">{sizes.smalls} / {sizes.ums} / {sizes.mega}</div><div className="sub">Total impacted: {wl.totalFamilies}</div></div>
+            <div className="kpi ok"><div className="label">Estimated total</div><div className="value">{fmtH(wl.hours)}</div></div>
+          </div>
+          <div className="table-wrap">
+            <table className="t">
+              <thead>
+                <tr><th>Task</th><th className="num">SMALLS</th><th className="num">UMS</th><th className="num">MEGA</th><th className="num">Total hours</th><th>Status</th></tr>
+              </thead>
+              <tbody>
+                {wl.tasks.length === 0 && <tr><td colSpan={6} className="muted">No applicable tasks for this Category.</td></tr>}
+                {wl.tasks.map((t) => {
+                  const live = taskByKey[t.key];
+                  const drift = live && live.manualEstimate && Math.abs(live.estimatedMinutes - t.minutes) > 0;
+                  return (
+                    <tr key={t.key}>
+                      <td>{t.key.replace('T', 'Task ')} <span className="muted small">{t.name}</span></td>
+                      <td className="num">{round2(t.parts[0])}</td>
+                      <td className="num">{round2(t.parts[1])}</td>
+                      <td className="num">{round2(t.parts[2])}</td>
+                      <td className="num"><b>{round2(t.hours)}</b></td>
+                      <td>{drift ? <span className="badge">Manual estimate ({fmtH(live.estimatedMinutes / 60)})</span> : <span className="small muted">{live ? 'In Task list' : 'Not generated'}</span>}</td>
+
+                    </tr>
+                  );
+                })}
+                <tr><td><b>TOTAL</b></td><td className="num">{round2(wl.tasks.reduce((s, t) => s + t.parts[0], 0))}</td><td className="num">{round2(wl.tasks.reduce((s, t) => s + t.parts[1], 0))}</td><td className="num">{round2(wl.tasks.reduce((s, t) => s + t.parts[2], 0))}</td><td className="num"><b>{fmtH(wl.hours)}</b></td><td /></tr>
+              </tbody>
+            </table>
+          </div>
+          {overridden.length > 0 && <div className="small muted mt">{overridden.length} task estimate(s) were manually changed and differ from the standard matrix. Recalculate them to reset to the standard values.</div>}
+        </div>
+      )}
+    </div>
+  );
+}
+
 export default function MilestoneTaskDesigner({ params, navigate }) {
   const { model, data } = useStore();
+  const workloadMatrix = data.settings?.workloadMatrix ?? DEFAULT_WORKLOAD_MATRIX;
   const [q, setQ] = useState('');
   const [bu, setBu] = useState('');
   const [noTasks, setNoTasks] = useState(false);
@@ -98,6 +158,8 @@ export default function MilestoneTaskDesigner({ params, navigate }) {
               </div>
 
               {upcomingNoTasks && <Banner type="warn"><AlertTriangle size={14} /> This milestone is within the next {model.settings.nearMilestoneWeeks} weeks and has no tasks defined.</Banner>}
+
+              <WorkloadEstimation ms={ms} line={line} matrix={workloadMatrix} tasks={tasks} />
 
               <div className="stat-line" style={{ margin: '6px 0 12px' }}>
                 <span>Tasks <b>{tasks.length}</b></span>

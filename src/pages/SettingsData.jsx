@@ -1,6 +1,7 @@
 import { Download, Upload } from 'lucide-react';
 import { useState } from 'react';
 import DataQualityPanel from '../components/DataQualityPanel.jsx';
+import WorkloadStandards from '../components/WorkloadStandards.jsx';
 import { Banner, Confirm, Field, PageHead } from '../components/ui.jsx';
 import { A } from '../state/actions.js';
 import { useStore } from '../state/store.jsx';
@@ -118,6 +119,8 @@ export default function SettingsData() {
         {importErr && <Banner type="err">{importErr}</Banner>}
         <p className="muted small mt">Demo tasks are illustrative only (origin “demo”, orange badge). Clearing them leaves your real milestones, tasks and organization untouched.</p>
       </div>
+
+      <WorkloadStandards />
 
       <h2 className="mt">Data quality</h2>
       <DataQualityPanel />

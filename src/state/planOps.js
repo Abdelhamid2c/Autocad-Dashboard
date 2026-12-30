@@ -2,7 +2,7 @@ import { isTechnician } from '../utils/capacityCalculations.js';
 import { uid } from '../utils/ids.js';
 import { milestoneDates } from '../utils/planValidation.js';
 import { generateDemoTasks } from '../utils/demoData.js';
-import { matrixTasksFor } from '../utils/taskMatrix.js';
+import { DEFAULT_WORKLOAD_MATRIX, estimateTasks, familyImpactOf } from '../utils/workloadMatrix.js';
 import { weekEnd, weekSpanText, weekStart } from '../utils/weekCalendar.js';
 import { seedValue } from '../storage/seed.js';
 
@@ -36,16 +36,24 @@ function removeTasksOrOrphan(data, msInfo, mode) {
 const infoOf = (line, m) => ({ label: m.label, type: m.type, project: line.project, bu: line.bu });
 const countTasks = (data, ids) => data.tasks.filter((t) => ids.has(t.milestoneId)).length;
 
-// ---------- Task matrix sync ----------
-// Generated tasks are keyed by (milestoneId, matrixKey), so re-running a sync never duplicates them.
-function syncMatrix(data, lineId, msId) {
-  const line = data.milestones.projectLines.find((l) => l.id === lineId);
+// ---------- Workload estimation sync ----------
+// Matrix tasks are keyed by (milestoneId, matrixKey), so re-running a sync never duplicates them.
+// A generated task is only removed while nothing has happened to it; otherwise it becomes a manual task,
+// so assignments, actual hours and completion status are never lost.
+const isLockedTask = (t, assignments) =>
+  t.status !== 'NOT_STARTED' || (t.actualMinutes ?? 0) > 0 || !!t.technicianId || !!assignments[t.id];
+
+function syncMatrix(data, msId) {
+  const plan = data.milestones;
+  const line = plan.projectLines.find((l) => l.milestones.some((m) => m.id === msId));
   const ms = line?.milestones.find((m) => m.id === msId);
   if (!ms) return null;
-  const wanted = matrixTasksFor(ms.workClass, line.category);
-  if (wanted === null) return null; // sub-category missing: leave existing tasks untouched
+  const matrix = data.settings?.workloadMatrix ?? DEFAULT_WORKLOAD_MATRIX;
+  // TBC (no work class) yields no estimate, so untouched generated tasks are released.
+  const wanted = estimateTasks(ms.workClass, familyImpactOf(ms), matrix);
+  const byKey = new Map(wanted.map((w) => [w.key, w]));
   const stats = { added: 0, updated: 0, removed: 0 };
-  let assignments = data.assignments;
+  const removedIds = new Set();
   const seen = new Set();
   const tasks = [];
   for (const t of data.tasks) {
@@ -53,45 +61,51 @@ function syncMatrix(data, lineId, msId) {
       tasks.push(t);
       continue;
     }
-    const w = wanted.find((x) => x.key === t.matrixKey);
+    const w = byKey.get(t.matrixKey);
     if (w && !seen.has(w.key)) {
       seen.add(w.key);
-      if (t.name !== w.name || t.description !== w.description || t.estimatedMinutes !== w.minutes) stats.updated += 1;
-      tasks.push({ ...t, name: w.name, description: w.description, estimatedMinutes: w.minutes, matrixClass: ms.workClass, matrixSize: w.size });
-    } else if (t.status === 'NOT_STARTED') {
-      stats.removed += 1;
-      if (assignments[t.id]) {
-        assignments = { ...assignments };
-        delete assignments[t.id];
+      // Manually edited estimates and names are kept; only the standard estimate follows the matrix.
+      if (t.manualEstimate) {
+        tasks.push({ ...t, matrixClass: ms.workClass });
+      } else {
+        if (t.name !== w.name || t.estimatedMinutes !== w.minutes) stats.updated += 1;
+        tasks.push({ ...t, name: w.name, description: w.description, estimatedMinutes: w.minutes, matrixClass: ms.workClass });
       }
+    } else if (!isLockedTask(t, data.assignments)) {
+      stats.removed += 1;
+      removedIds.add(t.id);
     } else {
-      // Started or completed work is kept as a manual task rather than deleted.
-      tasks.push({ ...t, matrixKey: undefined, matrixClass: undefined, matrixSize: undefined, origin: 'user' });
+      // Started, assigned or actual-logged work is kept as a manual task rather than deleted.
+      tasks.push({ ...t, matrixKey: undefined, matrixClass: undefined, manualEstimate: undefined, origin: 'user' });
     }
   }
+  const assignments = removedIds.size
+    ? Object.fromEntries(Object.entries(data.assignments).filter(([k]) => !removedIds.has(k)))
+    : data.assignments;
   for (const w of wanted) {
     if (seen.has(w.key)) continue;
     stats.added += 1;
     tasks.push({
-      id: uid('T'), milestoneId: msId, lineId, name: w.name, description: w.description, estimatedMinutes: w.minutes, actualMinutes: 0,
+      id: uid('T'), milestoneId: msId, lineId: line.id, name: w.name, description: w.description, estimatedMinutes: w.minutes, actualMinutes: 0,
       status: 'NOT_STARTED', priority: 'Medium', startDate: ms.startDate, endDate: ms.endDate, followsMilestone: true, skills: [],
       plant: line.plant ?? null, technicianId: null, notes: '', needsReview: false, orphan: false,
-      origin: 'matrix', matrixKey: w.key, matrixClass: ms.workClass, matrixSize: w.size,
+      origin: 'matrix', matrixKey: w.key, matrixClass: ms.workClass,
     });
   }
   return { tasks, assignments, stats };
 }
-function syncMatrixMany(data, lineId, msIds) {
+function syncMatrixMany(data, msIds) {
   let cur = data;
   const stats = { added: 0, updated: 0, removed: 0 };
   for (const id of msIds) {
-    const r = syncMatrix(cur, lineId, id);
+    const r = syncMatrix(cur, id);
     if (!r) continue;
     cur = { ...cur, tasks: r.tasks, assignments: r.assignments };
     for (const k of Object.keys(stats)) stats[k] += r.stats[k];
   }
   return { tasks: cur.tasks, assignments: cur.assignments, stats, changed: stats.added + stats.updated + stats.removed > 0 };
 }
+const allMilestoneIds = (plan) => plan.projectLines.flatMap((l) => l.milestones.map((m) => m.id));
 const matrixSuffix = (s) => ` · matrix tasks +${s.added} ~${s.updated} −${s.removed}`;
 
 // ---------- Business units ----------
@@ -146,16 +160,8 @@ function lineUpdate(data, { id, patch }) {
   if (patch.project !== undefined) next.project = patch.project.trim();
   if (patch.bu && patch.bu !== old.bu) next.plantGroup = plan.businessUnits.find((b) => b.name === patch.bu)?.plantGroup ?? next.plantGroup;
   const changes = { milestones: { ...plan, projectLines: plan.projectLines.map((l) => (l.id === id ? next : l)) } };
-  let desc = `Edit project line "${next.project}"`;
-  if (patch.category !== undefined && (patch.category || null) !== (old.category || null)) {
-    const r = syncMatrixMany({ ...data, ...changes }, id, next.milestones.filter((m) => m.workClass).map((m) => m.id));
-    if (r.changed) {
-      changes.tasks = r.tasks;
-      changes.assignments = r.assignments;
-      desc += matrixSuffix(r.stats);
-    }
-  }
-  return { changes, desc };
+  // The line category no longer drives the workload matrix; family counts on each milestone do.
+  return { changes, desc: `Edit project line "${next.project}"` };
 }
 function lineDuplicate(data, { id }) {
   const plan = data.milestones;
@@ -169,7 +175,7 @@ function lineDuplicate(data, { id }) {
   const lines = [...plan.projectLines];
   lines.splice(i + 1, 0, copy);
   const changes = { milestones: { ...plan, projectLines: lines } };
-  const r = syncMatrixMany({ ...data, ...changes }, copy.id, copy.milestones.filter((m) => m.workClass).map((m) => m.id));
+  const r = syncMatrixMany({ ...data, ...changes }, copy.milestones.map((m) => m.id));
   if (r.changed) {
     changes.tasks = r.tasks;
     changes.assignments = r.assignments;
@@ -191,11 +197,11 @@ function msAdd(data, { lineId, ms }) {
   if (!line) return null;
   const row = {
     id: ms.id || uid('M'), label: ms.label.trim(), type: ms.type, startWeek: ms.startWeek, endWeek: ms.endWeek, ...milestoneDates(ms.startWeek, ms.endWeek),
-    sourceColor: null, colorOverride: ms.colorOverride || null, workClass: ms.workClass || null, notes: ms.notes || '', origin: 'user',
+    sourceColor: null, colorOverride: ms.colorOverride || null, workClass: ms.workClass || null, familyImpact: familyImpactOf(ms), notes: ms.notes || '', origin: 'user',
   };
   const changes = { milestones: { ...plan, projectLines: plan.projectLines.map((l) => (l.id === lineId ? { ...l, milestones: [...l.milestones, row] } : l)) } };
   let desc = `Add milestone "${row.label}" (${weekSpanText(row.startWeek, row.endWeek)}) on "${line.project}"`;
-  const r = syncMatrixMany({ ...data, ...changes }, lineId, [row.id]);
+  const r = syncMatrixMany({ ...data, ...changes }, [row.id]);
   if (r.changed) {
     changes.tasks = r.tasks;
     changes.assignments = r.assignments;
@@ -229,9 +235,10 @@ function msUpdate(data, { id, patch }) {
     });
   }
   let desc = weeksChanged ? `Move/resize milestone "${next.label}" → ${weekSpanText(next.startWeek, next.endWeek)}` : `Edit milestone "${next.label}"`;
-  // Only form saves send workClass; drag/resize keeps manual task edits intact.
-  if (patch.workClass !== undefined) {
-    const r = syncMatrixMany({ ...data, ...changes }, line.id, [id]);
+  // Only form saves send workClass/familyImpact; drag/resize keeps manual task edits intact.
+  if (patch.workClass !== undefined || patch.familyImpact !== undefined) {
+    next.familyImpact = familyImpactOf(next);
+    const r = syncMatrixMany({ ...data, ...changes }, [id]);
     if (r.changed) {
       changes.tasks = r.tasks;
       changes.assignments = r.assignments;
@@ -280,8 +287,10 @@ function normalizeTask(data, task, crossPlant) {
   return { task: t, assignments };
 }
 function taskSave(data, { task, crossPlant }) {
-  const { task: t, assignments } = normalizeTask(data, task, crossPlant);
-  const exists = data.tasks.some((x) => x.id === t.id);
+  const prev = data.tasks.find((x) => x.id === task.id);
+  const manual = !!prev?.matrixKey && (task.estimatedMinutes !== prev.estimatedMinutes || task.name !== prev.name);
+  const { task: t, assignments } = normalizeTask(data, manual ? { ...task, manualEstimate: true } : task, crossPlant);
+  const exists = !!prev;
   const tasks = exists ? data.tasks.map((x) => (x.id === t.id ? t : x)) : [...data.tasks, t];
   return { changes: { tasks, assignments }, desc: `${exists ? 'Edit' : 'Add'} task "${t.name}"`, newId: t.id };
 }
@@ -290,6 +299,8 @@ function taskPatch(data, { id, patch }) {
   if (!old) return null;
   const next = { ...old, ...patch };
   if (patch.startDate !== undefined || patch.endDate !== undefined) next.followsMilestone = false;
+  // A hand-edited estimate or name on a generated task stops it from being overwritten by the matrix.
+  if (old.matrixKey && ((patch.estimatedMinutes !== undefined && patch.estimatedMinutes !== old.estimatedMinutes) || (patch.name !== undefined && patch.name !== old.name))) next.manualEstimate = true;
   return { changes: { tasks: data.tasks.map((t) => (t.id === id ? next : t)) }, desc: `Update task "${old.name}"` };
 }
 function taskDelete(data, { id }) {
@@ -302,7 +313,7 @@ function taskDelete(data, { id }) {
 function taskDuplicate(data, { id }) {
   const old = data.tasks.find((t) => t.id === id);
   if (!old) return null;
-  const copy = { ...old, id: uid('T'), name: `${old.name} (copy)`, technicianId: null, status: 'NOT_STARTED', actualMinutes: 0, origin: 'user', needsReview: false, matrixKey: undefined, matrixClass: undefined, matrixSize: undefined };
+  const copy = { ...old, id: uid('T'), name: `${old.name} (copy)`, technicianId: null, status: 'NOT_STARTED', actualMinutes: 0, origin: 'user', needsReview: false, matrixKey: undefined, matrixClass: undefined, manualEstimate: undefined };
   return { changes: { tasks: [...data.tasks, copy] }, desc: `Duplicate task "${old.name}"` };
 }
 function taskAssign(data, { id, technicianId, crossPlant }) {
@@ -370,10 +381,44 @@ function personDelete(data, { id }) {
   };
 }
 function settingsUpdate(data, { patch }) {
-  return { changes: { settings: { ...data.settings, ...patch, thresholds: { ...data.settings.thresholds, ...(patch.thresholds ?? {}) } } }, desc: 'Update settings', skipHistory: true };
+  const changes = { settings: { ...data.settings, ...patch, thresholds: { ...data.settings.thresholds, ...(patch.thresholds ?? {}) } } };
+  if (patch.workloadMatrix === undefined) return { changes, desc: 'Update settings', skipHistory: true };
+  // A changed standard matrix re-estimates every milestone; locked tasks keep their assignments and progress.
+  const r = syncMatrixMany({ ...data, ...changes }, allMilestoneIds(data.milestones));
+  if (r.changed) {
+    changes.tasks = r.tasks;
+    changes.assignments = r.assignments;
+  }
+  return { changes, desc: `Update workload standards${r.changed ? matrixSuffix(r.stats) : ''}` };
+}
+
+/**
+ * Adds a new task to the standard matrix (for the milestone's Category only, hours per family size),
+ * re-syncs the matrix and saves the form fields onto the milestone's generated task. No duplicate is created.
+ */
+function matrixTaskSave(data, { task, rates, workClass, crossPlant }) {
+  const matrix = data.settings?.workloadMatrix ?? DEFAULT_WORKLOAD_MATRIX;
+  const no = Math.max(0, ...matrix.tasks.map((t) => t.no)) + 1;
+  const name = task.name.trim();
+  const nextMatrix = { ...matrix, tasks: [...matrix.tasks, { no, name, rates: { [workClass]: rates } }] };
+  const base = { ...data, settings: { ...data.settings, workloadMatrix: nextMatrix } };
+  const r = syncMatrixMany(base, allMilestoneIds(data.milestones));
+  const synced = { ...base, tasks: r.tasks, assignments: r.assignments };
+  const gen = synced.tasks.find((t) => t.milestoneId === task.milestoneId && t.matrixKey === `T${no}`);
+  if (!gen) return null;
+  const saved = taskSave(synced, {
+    task: { ...gen, ...task, id: gen.id, name, matrixKey: gen.matrixKey, matrixClass: gen.matrixClass, origin: 'matrix' },
+    crossPlant,
+  });
+  return {
+    changes: { ...saved.changes, settings: base.settings },
+    desc: `Add matrix task "${name}"${matrixSuffix(r.stats)}`,
+    newId: gen.id,
+  };
 }
 
 const OPS = {
+  MATRIX_TASK_SAVE: matrixTaskSave,
   BU_ADD: buAdd, BU_UPDATE: buUpdate, BU_DELETE: buDelete,
   LINE_ADD: lineAdd, LINE_UPDATE: lineUpdate, LINE_DUPLICATE: lineDuplicate, LINE_DELETE: lineDelete,
   MS_ADD: msAdd, MS_UPDATE: msUpdate, MS_DELETE: msDelete, PLAN_REPLACE: planReplace,

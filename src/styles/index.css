@@ -150,7 +150,7 @@ table.t td.num, table.t th.num { text-align: right; font-variant-numeric: tabula
 .pl-row { display: flex; border-bottom: 1px solid #edf0f4; min-height: 30px; }
 .pl-left { display: flex; position: sticky; left: 0; z-index: 4; background: #fff; flex-shrink: 0; border-right: 2px solid #c9d0db; }
 .pl-left > div { padding: 3px 6px; border-right: 1px solid #edf0f4; display: flex; align-items: center; gap: 4px; overflow: hidden; }
-.c-proj { width: 190px; } .c-fam { width: 90px; } .c-eop { width: 70px; } .c-plant { width: 66px; } .c-cat { width: 74px; }
+.c-proj { width: 190px; } .c-eop { width: 70px; } .c-plant { width: 90px; }
 .pl-time { position: relative; flex-shrink: 0; width: calc(var(--cw) * 52); }
 .pl-grid { background-image: repeating-linear-gradient(to right, transparent 0, transparent calc(var(--cw) - 1px), #eef1f5 calc(var(--cw) - 1px), var(--cw)); }
 .pl-head-row { position: sticky; z-index: 6; background: #f6f8fb; }
